@@ -26,7 +26,7 @@ function activateAccount(user) {
     friends: [],
     notificationFeed: [],
     notifications: true,
-    onlyMentions: true,
+    onlyMentions: false,
     chatAppearance: { color: 'lav', font: 'figtree' },
     activeServer: ''
   }

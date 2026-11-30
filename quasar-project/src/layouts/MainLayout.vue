@@ -67,13 +67,6 @@
               <q-icon :name="channelIcon(c)" size="16px" aria-hidden="true" />
               <span>{{ c.name }}</span>
               <span v-if="hasChannelInvitation(c)" class="chip">pozvánka</span>
-              <!-- stlmený kanál (zvonček → Stlmiť) -->
-              <q-icon
-                v-else-if="c.notify === 'off'"
-                name="notifications_off"
-                size="16px"
-                aria-label="Stlmené notifikácie"
-              />
             </router-link>
             <p v-if="!filteredInvitations.length" class="side-empty">
               {{
@@ -164,12 +157,6 @@
                   name="mail_outline"
                   size="16px"
                   aria-label="Pozvánka do kanála"
-                />
-                <q-icon
-                  v-else-if="c.notify === 'off'"
-                  name="notifications_off"
-                  size="16px"
-                  aria-label="Stlmené notifikácie"
                 />
               </router-link>
               <p v-if="!s.visibleChannels.length" class="side-empty">
@@ -378,34 +365,6 @@
           </div>
 
           <div v-if="current && signedIn" class="top-actions">
-            <q-btn
-              class="tab"
-              unelevated
-              dense
-              :icon="
-                current.notify === 'off' ? 'notifications_off' : 'notifications'
-              "
-              :label="$q.screen.lt.sm ? '' : 'Notifikácie'"
-              aria-label="Notifikácie"
-            >
-              <q-menu anchor="bottom right" self="top right">
-                <div class="menu-box">
-                  <b class="inline-details"
-                    ><span>Notifikácie</span><span>{{ title }}</span></b
-                  >
-                  <q-option-group
-                    v-model="current.notify"
-                    color="positive"
-                    :options="[
-                      { label: 'Všetky správy', value: 'all' },
-                      { label: 'Iba @zmienky', value: 'mentions' },
-                      { label: 'Stlmiť', value: 'off' },
-                    ]"
-                  />
-                </div>
-              </q-menu>
-            </q-btn>
-
             <q-btn
               class="tab"
               unelevated

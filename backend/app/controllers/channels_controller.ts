@@ -3,6 +3,7 @@ import db from '@adonisjs/lucid/services/db'
 import vine from '@vinejs/vine'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { visibleStatus } from '#services/realtime'
+import type User from '#models/user'
 
 const name = () =>
   vine
@@ -47,6 +48,10 @@ function inactivityCutoff() {
 function positiveId(value: unknown) {
   const id = Number(value)
   return Number.isInteger(id) && id >= 0 ? id : null
+}
+
+function offlineCutoff(user: User) {
+  return user.status === 'offline' ? (user.offlineSinceMessageId ?? null) : null
 }
 
 // výsledok akcie v transakcii: HTTP status + správa pre používateľa
@@ -115,6 +120,7 @@ export default class ChannelsController {
     const user = auth.getUserOrFail()
     const cutoff = inactivityCutoff()
     await db.from('channels').where('last_activity_at', '<', cutoff).delete()
+    const messageCutoff = offlineCutoff(user)
 
     const channels = await db
       .from('channels as channel')
@@ -137,9 +143,14 @@ export default class ChannelsController {
         'channel.id',
         'channel.name',
         'channel.server_id',
-        db.raw(
-          '(SELECT coalesce(max(id), 0) FROM messages WHERE channel_id = channel.id) AS latest_message_id'
-        ),
+        messageCutoff === null
+          ? db.raw(
+              '(SELECT coalesce(max(id), 0) FROM messages WHERE channel_id = channel.id) AS latest_message_id'
+            )
+          : db.raw(
+              '(SELECT coalesce(max(id), 0) FROM messages WHERE channel_id = channel.id AND id <= ?) AS latest_message_id',
+              [messageCutoff]
+            ),
         'server.name as server_name',
         'channel.is_private as private',
         'owner.nick as admin',
@@ -513,6 +524,13 @@ export default class ChannelsController {
         'author.nick',
         'author.id as author_id'
       )
+
+    const cutoff = offlineCutoff(user)
+    if (cutoff !== null) {
+      query.where((visible) =>
+        visible.where('message.id', '<=', cutoff).orWhere('message.user_id', user.id)
+      )
+    }
 
     const after = positiveId(request.input('after'))
     const before = positiveId(request.input('before'))

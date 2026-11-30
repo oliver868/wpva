@@ -59,8 +59,6 @@ export async function refreshChannels() {
       return false
     }
 
-    const previousChannels = new Map(state.channels.map(channel => [channel.id, channel]))
-
     for (const user of body.users ?? []) {
       // svoj stav si drží používateľ sám (môže ho práve meniť)
       if (user.nick !== state.me) {
@@ -70,7 +68,6 @@ export async function refreshChannels() {
 
     state.servers = body.servers ?? []
     state.channels = body.data.map(channel => {
-      const previous = previousChannels.get(channel.id)
       const invitations = []
 
       if (channel.invitedBy) {
@@ -81,8 +78,7 @@ export async function refreshChannels() {
         ...channel,
         invitations,
         banned: [],
-        messages: historyOf(channel.id).messages,
-        notify: previous?.notify ?? 'all'
+        messages: historyOf(channel.id).messages
       }
     })
 

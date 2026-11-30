@@ -21,7 +21,7 @@ export const initialChatState = {
   me: "dano",
   profile: { firstName: "Dano", lastName: "", email: "dan@fan.sk" },
   notifications: true,
-  onlyMentions: true,
+  onlyMentions: false,
   chatAppearance: { color: "lav", font: "figtree" },
   notificationFeed: [
     {
