@@ -21,6 +21,7 @@ export function joinTyping(channelId, onTyping) {
       onTyping(data)
     }
   })
+
   channel.subscribe().catch(() => {})
 
   function send(text) {
@@ -43,127 +44,86 @@ export function startRealtime($q, openChannel) {
   const account = socket.channel('users/:id', { id: String(state.profile.id) })
   realtimeSocket.value = socket
   const notifications = startMessageNotifications($q, openChannel)
-  const cursors = new Map()
 
+  const lastSeen = new Map()
   let active = true
-  let connected = false
-  let refreshing = false
-  let refreshAgain = false
-
-  function deliver(channel, cursor, messages) {
-    receiveMessages(channel.id, messages)
-
-    for (const message of messages) {
-      if (message.id <= cursor.after || cursor.received.has(message.id)) {
-        continue
-      }
-
-      cursor.received.add(message.id)
-      notifications.notify(channel, message)
-    }
-  }
-
-  async function syncMessages(channelId) {
-    const cursor = cursors.get(channelId)
-
-    // offline používateľ správy nenačítava, dostane ich po prepnutí na online
-    if (!active || !cursor || isOffline()) {
-      return
-    }
-
-    cursor.dirty = true
-
-    if (cursor.loading) {
-      return
-    }
-
-    cursor.loading = true
-
-    try {
-      while (active && cursor.dirty && cursors.get(channelId) === cursor) {
-        cursor.dirty = false
-
-        const { status, body } = await request(
-          `channels/${channelId}/messages?after=${cursor.after}`
-        )
-        const channel = state.channels.find(
-          item => item.id === channelId && item.members.includes(state.me)
-        )
-
-        if (!active || cursors.get(channelId) !== cursor || !channel) {
-          return
-        }
-
-        if (status !== 200) {
-          throw new Error('Správy sa nepodarilo načítať.')
-        }
-
-        deliver(channel, cursor, body.data)
-        cursor.after = body.data.at(-1)?.id ?? cursor.after
-
-        for (const id of cursor.received) {
-          if (id <= cursor.after) {
-            cursor.received.delete(id)
-          }
-        }
-
-        if (body.data.length === 100) {
-          cursor.dirty = true
-        }
-      }
-    } catch {
-      cursor.dirty = true
-    } finally {
-      cursor.loading = false
-    }
-  }
+  let catchingUp = false
+  let needsCatchUp = false
 
   const stopChannels = watch(
-    () =>
-      state.channels
-        .filter(item => item.members.includes(state.me))
-        .map(item => [item.id, item.latestMessageId]),
+    () => state.channels,
     channels => {
-      const ids = new Set(channels.map(([id]) => id))
+      const joined = channels.filter(item => item.members.includes(state.me))
+      const ids = new Set(joined.map(item => item.id))
 
-      for (const id of cursors.keys()) {
+      for (const id of lastSeen.keys()) {
         if (!ids.has(id)) {
-          cursors.delete(id)
+          lastSeen.delete(id)
         }
       }
 
-      for (const [id, latest] of channels) {
-        if (!cursors.has(id)) {
-          cursors.set(id, { after: latest, received: new Set(), loading: false, dirty: false })
+      for (const channel of joined) {
+        if (!lastSeen.has(channel.id)) {
+          lastSeen.set(channel.id, channel.latestMessageId)
         }
       }
     },
     { immediate: true, flush: 'sync' }
   )
 
-  async function refresh() {
-    refreshAgain = true
+  function deliver(channel, messages) {
+    receiveMessages(channel.id, messages)
 
-    if (!active || refreshing) {
+    for (const message of messages) {
+      if (message.id > lastSeen.get(channel.id)) {
+        lastSeen.set(channel.id, message.id)
+        notifications.notify(channel, message)
+      }
+    }
+  }
+
+  async function catchUp() {
+    if (!active) {
       return
     }
 
-    refreshing = true
+    if (catchingUp) {
+      needsCatchUp = true
+      return
+    }
+
+    catchingUp = true
+    needsCatchUp = false
 
     try {
-      while (active && refreshAgain) {
-        refreshAgain = false
+      if (!(await refreshChannels())) {
+        needsCatchUp = true
+        return
+      }
 
-        await refreshChannels()
-
-        if (active) {
-          const channelIds = [...cursors.keys()]
-
-          await Promise.all(channelIds.map(syncMessages))
+      for (const channel of state.channels) {
+        // offline používateľ správy nenačítava, dostane ich po prepnutí na online
+        if (!active || isOffline() || !lastSeen.has(channel.id)) {
+          continue
         }
+
+        let messages
+        do {
+          const { status, body } = await request(
+            `channels/${channel.id}/messages?after=${lastSeen.get(channel.id)}`
+          ).catch(() => ({}))
+
+          if (status !== 200) {
+            needsCatchUp = true
+            break
+          }
+
+          messages = body.data
+          deliver(channel, messages)
+        } while (messages.length === 100)
       }
     } finally {
-      refreshing = false
+      catchingUp = false
     }
   }
 
@@ -172,22 +132,20 @@ export function startRealtime($q, openChannel) {
       return
     }
 
-    if (!cursors.has(channelId)) {
-      await refresh()
-    }
-
-    const cursor = cursors.get(channelId)
     const channel = state.channels.find(
       item => item.id === channelId && item.members.includes(state.me)
     )
 
-    if (active && cursor && channel) {
-      deliver(channel, cursor, [message])
+    if (!channel) {
+      await catchUp()
+      return
     }
+
+    deliver(channel, [message])
   })
 
   account.listen('channelsChanged', () => {
-    void refresh()
+    void refreshChannels()
   })
 
   // iný používateľ zmenil stav (alebo zavrel / otvoril aplikáciu)
@@ -212,47 +170,27 @@ export function startRealtime($q, openChannel) {
         return
       }
 
-      if (active && status === 'online') {
-        await refresh()
+      if (status === 'online') {
+        await catchUp()
       }
     }
   )
 
   const stopState = socket.onStateChange(async status => {
-    connected = false
-
-    if (status !== 'connected' || !active) {
-      return
-    }
-
-    try {
-      await account.subscribe()
-
-      if (!active) {
-        return
-      }
-
-      connected = true
-      await refresh()
-    } catch {
-
+    if (status === 'connected' && active) {
+      await account.subscribe().catch(() => {})
+      await catchUp()
     }
   })
 
-  void refresh()
+  void refreshChannels()
   void socket.connect().catch(() => {})
 
   const retry = window.setInterval(() => {
-    if (!connected) {
-      void refresh()
-    } else {
-      for (const [id, cursor] of cursors) {
-        if (cursor.dirty) {
-          void syncMessages(id)
-        }
-      }
+    if (!socket.connected || needsCatchUp) {
+      void catchUp()
     }
-  }, 5000)
+  }, 500)
 
   return () => {
     active = false

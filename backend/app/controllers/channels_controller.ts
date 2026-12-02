@@ -2,7 +2,7 @@ import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
 import vine from '@vinejs/vine'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
-import { visibleStatus } from '#services/realtime'
+import { publish, visibleStatus } from '#services/realtime'
 import type User from '#models/user'
 
 const name = () =>
@@ -14,19 +14,23 @@ const name = () =>
     .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
 
 const serverId = () => vine.number().withoutDecimals().positive().nullable().optional()
+
 const createChannel = vine.create({
   name: name(),
   private: vine.boolean(),
   serverId: serverId(),
 })
+
 const joinChannel = vine.create({
   name: name(),
   private: vine.boolean().optional(),
   serverId: serverId(),
 })
+
 const setVisibility = vine.create({ private: vine.boolean() })
 const invitationDecision = vine.create({ accept: vine.boolean() })
 const inviteeSearch = vine.create({ q: vine.string().trim().maxLength(100).optional() })
+
 const targetUser = vine.create({
   nick: vine
     .string()
@@ -57,21 +61,42 @@ function offlineCutoff(user: User) {
 // výsledok akcie v transakcii: HTTP status + správa pre používateľa
 type Outcome = { status: number; message?: string }
 
+function findActiveChannel(trx: TransactionClientContract, id: number) {
+  return trx
+    .from('channels')
+    .where('id', id)
+    .where('last_activity_at', '>=', inactivityCutoff())
+    .forUpdate()
+    .first()
+}
+
+async function isMember(trx: TransactionClientContract, channelId: number, userId: number) {
+  const membership = await trx
+    .from('channel_memberships')
+    .where({ channel_id: channelId, user_id: userId, is_banned: false })
+    .first()
+
+  return Boolean(membership)
+}
+
 async function canCreateChannel(
   trx: TransactionClientContract,
   id: number | null | undefined,
   userId: number
 ) {
   if (!id) return true
+
   const server = await trx.from('servers').where('id', id).first()
   if (!server) return false
   if (server.owner_id === userId) return true
+
   const member = await trx
     .from('channel_memberships as membership')
     .join('channels as channel', 'channel.id', 'membership.channel_id')
     .where({ 'channel.server_id': id, 'membership.user_id': userId, 'membership.is_banned': false })
     .where('channel.last_activity_at', '>=', inactivityCutoff())
     .first()
+
   return Boolean(member)
 }
 
@@ -79,6 +104,7 @@ export default class ChannelsController {
   async invitees({ auth, params, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
     const { q } = await request.validateUsing(inviteeSearch)
+
     const channel = await db
       .from('channels')
       .join('channel_memberships as member', 'member.channel_id', 'channels.id')
@@ -87,6 +113,7 @@ export default class ChannelsController {
       .where('channels.last_activity_at', '>=', inactivityCutoff())
       .select('channels.owner_id', 'channels.is_private')
       .first()
+
     if (!channel || (channel.is_private && channel.owner_id !== user.id)) {
       return response.forbidden({ message: 'Do tohto kanála nemôžeš pozývať.' })
     }
@@ -100,6 +127,7 @@ export default class ChannelsController {
           .from('channel_memberships as member')
           .whereColumn('member.user_id', 'candidate.id')
           .where('member.channel_id', params.id)
+
         if (channel.owner_id === user.id) query.where('member.is_banned', false)
       })
       .whereNotExists((query) => {
@@ -120,6 +148,7 @@ export default class ChannelsController {
     const user = auth.getUserOrFail()
     const cutoff = inactivityCutoff()
     await db.from('channels').where('last_activity_at', '<', cutoff).delete()
+
     const messageCutoff = offlineCutoff(user)
 
     const channels = await db
@@ -168,22 +197,19 @@ export default class ChannelsController {
       .join('users', 'users.id', 'membership.user_id')
       .whereIn('membership.channel_id', memberIds)
       .where('membership.is_banned', false)
-      .select(
-        'membership.channel_id',
-        'users.id',
-        'users.nick',
-        'users.full_name',
-        'users.status'
-      )
+      .select('membership.channel_id', 'users.id', 'users.nick', 'users.full_name', 'users.status')
       .orderBy('users.nick')
+
     const byChannel = new Map<number, string[]>()
     // meno a stav každého člena, aby ho frontend vedel zobraziť
     const users = new Map<string, { nick: string; name: string; status: string }>()
+
     for (const member of members) {
       const nick = member.nick ?? `account:${member.id}`
       const nicks = byChannel.get(member.channel_id) ?? []
       nicks.push(nick)
       byChannel.set(member.channel_id, nicks)
+
       users.set(nick, {
         nick,
         name: member.full_name || nick,
@@ -195,6 +221,7 @@ export default class ChannelsController {
     const joinedServerIds = new Set(
       channels.filter((channel) => channel.member_id).map((channel) => channel.server_id)
     )
+
     const servers = await db
       .from('servers')
       .where((query) => query.where('owner_id', user.id).orWhereIn('id', visibleServerIds))
@@ -228,8 +255,10 @@ export default class ChannelsController {
   async store({ auth, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
     const payload = await request.validateUsing(createChannel)
+
     const channel = await db.transaction(async (trx) => {
       if (!(await canCreateChannel(trx, payload.serverId, user.id))) return false
+
       await trx
         .from('channels')
         .where('name', payload.name)
@@ -248,12 +277,14 @@ export default class ChannelsController {
         .onConflict('name')
         .ignore()
         .returning(['id', 'name'])
+
       if (!created) return null
 
       await trx.insertQuery().table('channel_memberships').insert({
         channel_id: created.id,
         user_id: user.id,
       })
+
       return created
     })
 
@@ -267,6 +298,7 @@ export default class ChannelsController {
   async join({ auth, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
     const payload = await request.validateUsing(joinChannel)
+
     const outcome = await db.transaction(async (trx): Promise<Outcome> => {
       await trx
         .from('channels')
@@ -279,6 +311,7 @@ export default class ChannelsController {
         if (!(await canCreateChannel(trx, payload.serverId, user.id))) {
           return { status: 403, message: 'Na tomto serveri nemôžeš vytvárať kanály.' }
         }
+
         const [created] = await trx
           .insertQuery()
           .table('channels')
@@ -291,11 +324,14 @@ export default class ChannelsController {
           .onConflict('name')
           .ignore()
           .returning('id')
+
         if (!created) return { status: 409, message: 'Kanál práve niekto vytvoril. Skús to znova.' }
+
         await trx
           .insertQuery()
           .table('channel_memberships')
           .insert({ channel_id: created.id, user_id: user.id })
+
         return { status: 201 }
       }
 
@@ -309,6 +345,7 @@ export default class ChannelsController {
       if (channel.is_private && !invitation) {
         return { status: 403, message: 'Súkromný kanál – potrebuješ pozvánku od správcu.' }
       }
+
       await trx.insertQuery().table('channel_memberships').insert(key)
       await trx.from('channel_invitations').where(key).delete()
       return { status: 200 }
@@ -325,20 +362,15 @@ export default class ChannelsController {
     const user = auth.getUserOrFail()
     const targetPayload = await request.validateUsing(targetUser)
     const nick = targetPayload.nick.replace(/^@/, '')
+
     const outcome = await db.transaction(async (trx): Promise<Outcome> => {
-      const channel = await trx
-        .from('channels')
-        .where('id', params.id)
-        .where('last_activity_at', '>=', inactivityCutoff())
-        .forUpdate()
-        .first()
+      const channel = await findActiveChannel(trx, params.id)
       if (!channel) return { status: 404, message: 'Kanál už neexistuje.' }
 
-      const isMember = await trx
-        .from('channel_memberships')
-        .where({ channel_id: channel.id, user_id: user.id, is_banned: false })
-        .first()
-      if (!isMember) return { status: 403, message: 'Pozývať môže iba člen tohto kanála.' }
+      if (!(await isMember(trx, channel.id, user.id))) {
+        return { status: 403, message: 'Pozývať môže iba člen tohto kanála.' }
+      }
+
       const isOwner = channel.owner_id === user.id
       if (channel.is_private && !isOwner) {
         return { status: 403, message: 'Do súkromného kanála pozýva iba správca.' }
@@ -352,10 +384,12 @@ export default class ChannelsController {
       if (membership && !membership.is_banned) {
         return { status: 409, message: `@${nick} už je členom tohto kanála.` }
       }
+
       if (membership?.is_banned) {
         if (!isOwner) {
           return { status: 403, message: 'Prístup zablokovanému používateľovi obnoví iba správca.' }
         }
+
         await trx.from('channel_memberships').where(key).delete()
       }
 
@@ -366,8 +400,10 @@ export default class ChannelsController {
         .onConflict(['channel_id', 'user_id'])
         .ignore()
         .returning('user_id')
+
       if (!invited.length)
         return { status: 409, message: `@${nick} už má pozvánku do tohto kanála.` }
+
       return { status: 204 }
     })
 
@@ -381,13 +417,9 @@ export default class ChannelsController {
     const user = auth.getUserOrFail()
     const targetPayload = await request.validateUsing(targetUser)
     const nick = targetPayload.nick.replace(/^@/, '')
+
     const outcome = await db.transaction(async (trx): Promise<Outcome> => {
-      const channel = await trx
-        .from('channels')
-        .where('id', params.id)
-        .where('last_activity_at', '>=', inactivityCutoff())
-        .forUpdate()
-        .first()
+      const channel = await findActiveChannel(trx, params.id)
       if (!channel) return { status: 404, message: 'Kanál už neexistuje.' }
       if (channel.owner_id !== user.id)
         return { status: 403, message: 'Odoberať môže iba správca.' }
@@ -407,14 +439,17 @@ export default class ChannelsController {
         .where({ ...key, is_banned: false })
         .delete()
         .returning('user_id')
+
       const withdrawn = await trx
         .from('channel_invitations')
         .where(key)
         .delete()
         .returning('user_id')
+
       if (!removed.length && !withdrawn.length) {
         return { status: 404, message: `@${nick} nie je členom tohto kanála.` }
       }
+
       return { status: 204 }
     })
 
@@ -429,22 +464,16 @@ export default class ChannelsController {
     const user = auth.getUserOrFail()
     const targetPayload = await request.validateUsing(targetUser)
     const nick = targetPayload.nick.replace(/^@/, '')
+
     const outcome = await db.transaction(async (trx): Promise<Outcome> => {
-      const channel = await trx
-        .from('channels')
-        .where('id', params.id)
-        .where('last_activity_at', '>=', inactivityCutoff())
-        .forUpdate()
-        .first()
+      const channel = await findActiveChannel(trx, params.id)
       if (!channel) return { status: 404, message: 'Kanál už neexistuje.' }
       if (channel.is_private)
         return { status: 400, message: 'V súkromnom kanáli použi /revoke nick.' }
 
-      const isMember = await trx
-        .from('channel_memberships')
-        .where({ channel_id: channel.id, user_id: user.id, is_banned: false })
-        .first()
-      if (!isMember) return { status: 403, message: 'Vyhadzovať môže iba člen tohto kanála.' }
+      if (!(await isMember(trx, channel.id, user.id))) {
+        return { status: 403, message: 'Vyhadzovať môže iba člen tohto kanála.' }
+      }
 
       const target = await trx.from('users').where('nick', nick).first()
       if (!target) return { status: 404, message: `Používateľ @${nick} neexistuje.` }
@@ -470,6 +499,7 @@ export default class ChannelsController {
           .onConflict(['channel_id', 'target_id', 'voter_id'])
           .ignore()
           .returning('voter_id')
+
         if (!voted.length) return { status: 409, message: `Za vyhodenie @${nick} si už hlasoval.` }
 
         // počítajú sa iba hlasy ľudí, ktorí sú stále členmi kanála
@@ -483,16 +513,19 @@ export default class ChannelsController {
           .where({ 'vote.channel_id': channel.id, 'vote.target_id': target.id })
           .where('membership.is_banned', false)
           .count('* as count')
+
         votes = Number(count)
         if (votes < 3) return { status: 200, message: `Hlas za vyhodenie @${nick}: ${votes}/3.` }
       }
 
       await trx.from('channel_memberships').where(key).update({ is_banned: true })
       await trx.from('channel_invitations').where(key).delete()
+
       await trx
         .from('channel_kick_votes')
         .where({ channel_id: channel.id, target_id: target.id })
         .delete()
+
       return { status: 200, message: `@${nick} má trvalý ban v #${channel.name}.` }
     })
 
@@ -504,6 +537,7 @@ export default class ChannelsController {
   // GET :id/messages?after=ID   → nové správy od ID (pravidelné obnovovanie)
   async messages({ auth, params, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
+
     const membership = await db
       .from('channel_memberships as membership')
       .join('channels as channel', 'channel.id', 'membership.channel_id')
@@ -511,6 +545,7 @@ export default class ChannelsController {
       .where('membership.is_banned', false)
       .where('channel.last_activity_at', '>=', inactivityCutoff())
       .first()
+
     if (!membership) return response.notFound({ message: 'Kanál nie je dostupný.' })
 
     const query = db
@@ -534,8 +569,10 @@ export default class ChannelsController {
 
     const after = positiveId(request.input('after'))
     const before = positiveId(request.input('before'))
+
     let rows
     let hasMore = false
+
     if (after !== null) {
       rows = await query.where('message.id', '>', after).orderBy('message.id', 'asc').limit(100)
     } else {
@@ -558,47 +595,60 @@ export default class ChannelsController {
   }
 
   // odoslanie správy; posunie last_activity_at (kanál bez správ 30 dní zaniká)
-  async sendMessage({ auth, params, request, response }: HttpContext) {
+  async sendMessage({ auth, params, request, response, logger }: HttpContext) {
     const user = auth.getUserOrFail()
     const { text } = await request.validateUsing(newMessage)
+
     const message = await db.transaction(async (trx) => {
-      const channel = await trx
-        .from('channels')
-        .where('id', params.id)
-        .where('last_activity_at', '>=', inactivityCutoff())
-        .forUpdate()
-        .first()
-      if (!channel) return null
-      const isMember = await trx
-        .from('channel_memberships')
-        .where({ channel_id: channel.id, user_id: user.id, is_banned: false })
-        .first()
-      if (!isMember) return null
+      const channel = await findActiveChannel(trx, params.id)
+      if (!channel || !(await isMember(trx, channel.id, user.id))) return null
 
       const [created] = await trx
         .insertQuery()
         .table('messages')
         .insert({ channel_id: channel.id, user_id: user.id, text })
         .returning(['id', 'text', 'created_at'])
+
       await trx.from('channels').where('id', channel.id).update({ last_activity_at: new Date() })
+
       return created
     })
 
     if (!message) return response.notFound({ message: 'Do tohto kanála nemôžeš písať.' })
-    return response.created({
-      data: { id: message.id, from: user.nick, text: message.text, createdAt: message.created_at },
-    })
+
+    const data = {
+      id: message.id,
+      from: user.nick,
+      text: message.text,
+      createdAt: message.created_at,
+    }
+
+    try {
+      const members = await db
+        .from('channel_memberships')
+        .join('users', 'users.id', 'channel_memberships.user_id')
+        .where('channel_id', params.id)
+        .where('is_banned', false)
+        .whereNot('users.status', 'offline')
+        .select('user_id')
+
+      publish(
+        members.map((item) => item.user_id),
+        'messageCreated',
+        { channelId: Number(params.id), message: data }
+      )
+    } catch (error) {
+      logger.error({ err: error }, 'WebSocket notification failed')
+    }
+
+    return response.created({ data })
   }
 
   async leave({ auth, params, response }: HttpContext) {
     const user = auth.getUserOrFail()
+
     const left = await db.transaction(async (trx) => {
-      const channel = await trx
-        .from('channels')
-        .where('id', params.id)
-        .where('last_activity_at', '>=', inactivityCutoff())
-        .forUpdate()
-        .first()
+      const channel = await findActiveChannel(trx, params.id)
       if (!channel) return false
 
       if (channel.owner_id === user.id) {
@@ -612,10 +662,13 @@ export default class ChannelsController {
         .where({ ...key, is_banned: false })
         .delete()
         .returning('user_id')
+
       if (!removed.length) return false
       await trx.from('channel_invitations').where(key).delete()
+
       return true
     })
+
     if (!left) return response.notFound({ message: 'Kanál už nie je v tvojom zozname.' })
     return response.noContent()
   }
@@ -627,6 +680,7 @@ export default class ChannelsController {
       .where('last_activity_at', '>=', inactivityCutoff())
       .delete()
       .returning('id')
+
     if (!removed.length)
       return response.notFound({ message: 'Kanál môže zrušiť iba jeho správca.' })
     return response.noContent()
@@ -634,12 +688,14 @@ export default class ChannelsController {
 
   async updateVisibility({ auth, params, request, response }: HttpContext) {
     const payload = await request.validateUsing(setVisibility)
+
     const updated = await db
       .from('channels')
       .where({ id: params.id, owner_id: auth.getUserOrFail().id })
       .where('last_activity_at', '>=', inactivityCutoff())
       .update({ is_private: payload.private })
       .returning('id')
+
     if (!updated.length)
       return response.notFound({ message: 'Viditeľnosť môže zmeniť iba správca kanála.' })
     return response.noContent()
@@ -648,24 +704,22 @@ export default class ChannelsController {
   async respondToInvitation({ auth, params, request, response }: HttpContext) {
     const user = auth.getUserOrFail()
     const { accept } = await request.validateUsing(invitationDecision)
+
     const resolved = await db.transaction(async (trx) => {
-      const channel = await trx
-        .from('channels')
-        .where('id', params.id)
-        .where('last_activity_at', '>=', inactivityCutoff())
-        .forUpdate()
-        .first()
+      const channel = await findActiveChannel(trx, params.id)
       if (!channel) return false
 
       const key = { channel_id: channel.id, user_id: user.id }
       const membership = await trx.from('channel_memberships').where(key).first()
       if (membership?.is_banned) return false
+
       const removed = await trx.from('channel_invitations').where(key).delete().returning('user_id')
       if (!removed.length) return false
 
       if (accept && !membership) await trx.insertQuery().table('channel_memberships').insert(key)
       return true
     })
+
     if (!resolved) return response.notFound({ message: 'Pozvánka už nie je dostupná.' })
     return response.noContent()
   }

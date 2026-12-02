@@ -21,12 +21,15 @@ export default class DemoUserSeeder extends BaseSeeder {
         ])
         .onConflict()
         .ignore()
+
       const servers = await trx
         .from('servers')
         .where('owner_id', dano.id)
         .whereIn('name', ['FIIT STU', 'Tím VPWA'])
         .select('id', 'name')
+
       const serverIds = new Map(servers.map((server) => [server.name, server.id]))
+
       const demoChannels = [
         {
           name: 'general',
@@ -47,6 +50,7 @@ export default class DemoUserSeeder extends BaseSeeder {
           owner_id: dano.id,
         },
       ].filter((channel) => channel.server_id !== undefined)
+
       if (!demoChannels.length) return
 
       const channels = await trx

@@ -6,7 +6,9 @@ export async function request(path, options = {}) {
     headers: { Accept: 'application/json', ...options.headers },
     cache: 'no-store'
   })
+
   const body = response.status === 204 ? null : await response.json()
+
   return { status: response.status, body }
 }
 

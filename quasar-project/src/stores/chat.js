@@ -12,9 +12,6 @@ export const state = reactive({
   channelsError: ''
 })
 
-let requestVersion = 0
-let channelSession = 0
-
 const histories = new Map()
 
 function historyOf(channelId) {
@@ -31,9 +28,6 @@ function historyOf(channelId) {
 }
 
 export function resetChannels() {
-  requestVersion++
-  channelSession++
-
   histories.clear()
 
   state.channels = []
@@ -44,8 +38,6 @@ export function resetChannels() {
 }
 
 export async function refreshChannels() {
-  const version = ++requestVersion
-
   state.channelsLoading = true
 
   try {
@@ -53,10 +45,6 @@ export async function refreshChannels() {
 
     if (status !== 200) {
       throw new Error(serverError)
-    }
-
-    if (version !== requestVersion) {
-      return false
     }
 
     for (const user of body.users ?? []) {
@@ -67,20 +55,11 @@ export async function refreshChannels() {
     }
 
     state.servers = body.servers ?? []
-    state.channels = body.data.map(channel => {
-      const invitations = []
-
-      if (channel.invitedBy) {
-        invitations.push({ nick: state.me, from: channel.invitedBy })
-      }
-
-      return {
-        ...channel,
-        invitations,
-        banned: [],
-        messages: historyOf(channel.id).messages
-      }
-    })
+    state.channels = body.data.map(channel => ({
+      ...channel,
+      banned: [],
+      messages: historyOf(channel.id).messages
+    }))
 
     if (!visibleServers().some(server => server.name === state.activeServer)) {
       state.activeServer = visibleServers()[0]?.name ?? channelGroup
@@ -90,15 +69,10 @@ export async function refreshChannels() {
 
     return true
   } catch {
-    if (version === requestVersion) {
-      state.channelsError = 'Kanály sa nepodarilo načítať.'
-    }
-
+    state.channelsError = 'Kanály sa nepodarilo načítať.'
     return false
   } finally {
-    if (version === requestVersion) {
-      state.channelsLoading = false
-    }
+    state.channelsLoading = false
   }
 }
 
@@ -162,12 +136,8 @@ export function lastMessage(friend) {
   return 'Zatiaľ bez správ'
 }
 
-export function channelInvitation(channel, nick = state.me) {
-  return channel?.invitations.find(invitation => invitation.nick === nick)
-}
-
-export function hasChannelInvitation(channel, nick = state.me) {
-  return channelInvitation(channel, nick) !== undefined
+export function hasChannelInvitation(channel) {
+  return Boolean(channel?.invitedBy)
 }
 
 export function mentionsUser(text, nick = state.me) {
@@ -175,29 +145,19 @@ export function mentionsUser(text, nick = state.me) {
 }
 
 async function changeChannel(path, payload, successMessage, goTo) {
-  const session = channelSession
-
   try {
     const { status, body } = await post(path, payload)
-
-    if (session !== channelSession) {
-      return { success: false }
-    }
 
     if ([200, 201, 204].includes(status)) {
       await refreshChannels()
 
-      if (session !== channelSession) {
-        return { success: false }
+      return {
+        success: true,
+        status,
+        message: successMessage ?? body?.message,
+        goTo,
+        data: body?.data
       }
-
-      let message = successMessage
-
-      if (typeof successMessage === 'function') {
-        message = successMessage(status, body)
-      }
-
-      return { success: true, message, goTo, data: body?.data }
     }
 
     if (status === 404) {
@@ -232,18 +192,11 @@ export async function createServer(name) {
 }
 
 export function exitChannel(channel, destroy) {
-  let action = 'leave'
-
-  if (destroy) {
-    action = 'delete'
-  }
-
+  const action = destroy ? 'delete' : 'leave'
   const deletesChannel = destroy || channel.admin === state.me
-  let message = `Opustil si #${channel.name}.`
-
-  if (deletesChannel) {
-    message = `Kanál #${channel.name} je zrušený.`
-  }
+  const message = deletesChannel
+    ? `Kanál #${channel.name} je zrušený.`
+    : `Opustil si #${channel.name}.`
 
   return changeChannel(`channels/${channel.id}/${action}`, {}, message, '/home')
 }
@@ -315,20 +268,13 @@ export async function loadOlderMessages(channel) {
 
     const { status, body } = await request(path)
 
-    if (histories.get(channel.id) !== history) {
-      return false
-    }
-
     if (status !== 200) {
       throw new Error('História správ nie je dostupná.')
     }
 
     appendMessages(history, body.data)
 
-    if (!history.initialized) {
-      history.initialized = true
-    }
-
+    history.initialized = true
     history.hasOlder = body.hasMore
 
     return history.hasOlder
@@ -342,8 +288,6 @@ export function receiveMessages(channelId, messages) {
 }
 
 export async function sendChannelMessage(channel, text) {
-  const history = historyOf(channel.id)
-
   try {
     const { status, body } = await post(`channels/${channel.id}/messages`, { text })
 
@@ -351,16 +295,7 @@ export async function sendChannelMessage(channel, text) {
       return { success: false, message: body?.message ?? serverError }
     }
 
-    if (histories.get(channel.id) !== history) {
-      return { success: false }
-    }
-
-    if (history.initialized) {
-      appendMessages(history, [body.data])
-    } else {
-      await loadOlderMessages(channel).catch(() => {})
-    }
-
+    receiveMessages(channel.id, [body.data])
     return { success: true }
   } catch {
     return { success: false, message: serverError }
@@ -371,23 +306,20 @@ export function addMessage(messages, text) {
   messages.push({ from: state.me, text, time: formatTime(new Date()) })
 }
 
-export function joinChannel(name, isPrivate) {
+export async function joinChannel(name, isPrivate) {
   const server = visibleServers().find(item => item.name === state.activeServer)
-
-  function successMessage(status) {
-    if (status === 201) {
-      return `Kanál #${name} je vytvorený.`
-    }
-
-    return `Si v #${name}.`
-  }
-
-  return changeChannel(
+  const result = await changeChannel(
     'channels/join',
     { name, private: isPrivate, serverId: server?.id },
-    successMessage,
+    `Si v #${name}.`,
     '/c/' + name
   )
+
+  if (result.status === 201) {
+    result.message = `Kanál #${name} je vytvorený.`
+  }
+
+  return result
 }
 
 export function inviteToChannel(channel, nick) {
@@ -407,7 +339,7 @@ export function revokeFromChannel(channel, nick) {
 }
 
 export function kickFromChannel(channel, nick) {
-  return changeChannel(`channels/${channel.id}/kick`, { nick }, (_, body) => body?.message)
+  return changeChannel(`channels/${channel.id}/kick`, { nick })
 }
 
 const channelNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -430,7 +362,7 @@ export async function runCommand(text, channel) {
 
     const current = state.channels.find(item => item.id === channel.id)
 
-    if (!current?.members.includes(state.me) || hasChannelInvitation(current)) {
+    if (!current?.members.includes(state.me)) {
       return { message: 'Členov môžeš zobraziť iba v kanáli, ktorého si členom.' }
     }
 

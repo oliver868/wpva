@@ -19,6 +19,7 @@
       <h2>Zoznam členov nie je dostupný</h2>
       <p>Členov môžeš spravovať v kanáli, ktorého si členom.</p>
     </div>
+
     <div v-else class="channel-members-content">
       <section class="channel-invite" aria-labelledby="invite-title">
         <h2 id="invite-title">Pozvať používateľa</h2>
@@ -34,6 +35,7 @@
               : 'Do verejného kanála môže používateľa pozvať každý člen.'
           }}</p>
           <p>Používateľ sa stane členom až po prijatí pozvánky.</p>
+
           <q-form class="channel-invite-form" @submit="invite">
             <q-select
               v-model="selectedNick"
@@ -60,34 +62,12 @@
               :loading="inviting"
             />
           </q-form>
+
           <p v-if="inviteesError" class="hint" role="status">{{ inviteesError }}</p>
           <p v-else-if="!loadingInvitees && !inviteOptions.length" class="hint"
             >Nenašli sa používatelia na pozvanie. Skús zadať nick.</p
           >
         </template>
-      </section>
-
-      <section
-        v-if="channel.invitations && channel.invitations.length"
-        class="channel-member-section"
-        aria-labelledby="pending-title"
-      >
-        <h2 id="pending-title"
-          >Čakajúce pozvánky ({{ channel.invitations.length }})</h2
-        >
-        <ul class="channel-member-list">
-          <li
-            v-for="invitation in channel.invitations"
-            :key="invitation.nick"
-            class="channel-member-row"
-          >
-            <UserAvatar :nick="invitation.nick" />
-            <div class="channel-member-info">
-              <b>@{{ invitation.nick }}</b>
-              <small>Čaká na prijatie pozvánky</small>
-            </div>
-          </li>
-        </ul>
       </section>
 
       <section class="channel-member-section" aria-labelledby="member-title">
@@ -102,6 +82,7 @@
           >Trvalé vyhodenie nastane po troch hlasoch členov alebo rozhodnutí
           správcu.</p
         >
+
         <ul class="channel-member-list">
           <li
             v-for="nick in channel.members"
@@ -185,6 +166,7 @@
           >Pridáš hlas za vyhodenie @{{ pendingNick }}. Na trvalý ban sú
           potrebné tri hlasy.</p
         >
+
         <div class="row justify-end q-gutter-sm">
           <q-btn
             class="k-btn"
@@ -221,6 +203,7 @@ import { request } from '@/stores/api.js'
 
 const route = useRoute()
 const $q = useQuasar()
+
 const selectedNick = ref(null)
 const inviteOptions = ref([])
 const loadingInvitees = ref(false)
@@ -228,6 +211,7 @@ const inviteesError = ref('')
 const inviting = ref(false)
 let inviteSearch = 0
 const pendingNick = ref('')
+
 watch(
   () => route.params.name,
   () => {
@@ -235,38 +219,51 @@ watch(
     pendingNick.value = ''
   }
 )
+
 const channel = computed(() => findChannel(route.params.name))
+
 const isMember = computed(() => {
   if (!channel.value) {
     return false
   }
+
   if (channel.value.banned.includes(state.me)) {
     return false
   }
+
   if (hasChannelInvitation(channel.value)) {
     return false
   }
+
   return channel.value.members.includes(state.me)
 })
+
 const isAdmin = computed(() => channel.value?.admin === state.me)
+
 const canInvite = computed(
   () => isMember.value && (!channel.value.private || isAdmin.value)
 )
+
 async function filterInvitees(value = '', update = callback => callback()) {
   const search = ++inviteSearch
   const id = channel.value?.id
+
   if (!canInvite.value) {
     update(() => { inviteOptions.value = [] })
     return
   }
+
   loadingInvitees.value = true
   inviteesError.value = ''
+
   try {
     const { status, body } = await request(
       `channels/${id}/invitees?q=${encodeURIComponent(value.replace(/^@/, ''))}`
     )
+
     if (search !== inviteSearch || id !== channel.value?.id) return
     if (status !== 200) throw new Error()
+
     update(() => {
       inviteOptions.value = body.data.map(user => ({
         label: ['@' + user.nick, user.name].filter(Boolean).join(' '),
@@ -293,6 +290,7 @@ const memberAction = computed(() => {
       confirmLabel: 'Odobrať'
     }
   }
+
   if (isAdmin.value) {
     return {
       label: 'Vyhodiť',
@@ -300,6 +298,7 @@ const memberAction = computed(() => {
       confirmLabel: 'Vyhodiť'
     }
   }
+
   return {
     label: 'Hlasovať za vyhodenie',
     title: 'Hlasovať za vyhodenie?',
@@ -309,6 +308,7 @@ const memberAction = computed(() => {
 
 async function run(command) {
   if (!isMember.value) return
+
   const result = await runCommand(command, channel.value)
   if (result.message) $q.notify(result.message)
   return result
@@ -316,9 +316,11 @@ async function run(command) {
 
 async function invite() {
   if (!selectedNick.value || !canInvite.value || inviting.value) return
+
   inviting.value = true
   try {
     const result = await run('/invite ' + selectedNick.value)
+
     if (result?.success) {
       selectedNick.value = null
       await filterInvitees()
@@ -333,6 +335,7 @@ function removeMember() {
   if (channel.value.private) {
     command = '/revoke'
   }
+
   run(command + ' ' + pendingNick.value)
   pendingNick.value = ''
 }

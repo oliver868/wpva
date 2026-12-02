@@ -1,7 +1,6 @@
 import db from '@adonisjs/lucid/services/db'
 import socket from '@rlanz/socket/services/main'
 import type { AuthenticatedSocket } from '@rlanz/socket/types'
-import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 
 export type SocketUser = { id: number; nick: string; sessionId: string }
 export const connections = new Map<string, AuthenticatedSocket<SocketUser>>()
@@ -31,7 +30,7 @@ export async function publishStatus(userId: number) {
     .where('other.is_banned', false)
     .distinct('other.user_id')
 
-  await publish(
+  publish(
     members.map((item) => Number(item.user_id)),
     'statusChanged',
     { nick: user.nick, status: visibleStatus(userId, user.status) }
@@ -46,40 +45,8 @@ export function disconnectSession(sessionId: string) {
   }
 }
 
-export async function publish(
-  userIds: number[],
-  event: string,
-  data: unknown,
-  transaction?: TransactionClientContract
-) {
-  const recipients = new Set(userIds)
-  const targets = [...connections.values()].filter((item) =>
-    recipients.has(item.getUserOrFail().id)
-  )
-
-  if (!targets.length) {
-    return
-  }
-
-  // Pri otvorenom sockete sa cookie znovu neposiela. Overíme aj platnosť session v DB.
-  const sessions = await (transaction ?? db)
-    .from('sessions')
-    .whereIn(
-      'id',
-      targets.map((item) => item.getUserOrFail().sessionId)
-    )
-    .where('expires_at', '>', new Date())
-    .select('id')
-
-  const valid = new Set(sessions.map((item) => item.id))
-
-  for (const connection of targets) {
-    if (!valid.has(connection.getUserOrFail().sessionId)) {
-      connection.disconnect()
-    }
-  }
-
-  for (const id of recipients) {
+export function publish(userIds: number[], event: string, data: unknown) {
+  for (const id of new Set(userIds)) {
     socket.to(`users/${id}`).emit(event, data)
   }
 }
@@ -90,6 +57,7 @@ export async function channelRecipients(id: number) {
     .where('channel_id', id)
     .where('is_banned', false)
     .select('user_id')
+
   const invited = await db.from('channel_invitations').where('channel_id', id).select('user_id')
 
   return [...members, ...invited].map((item) => Number(item.user_id))

@@ -8,6 +8,7 @@ import { notificationPreferences } from './notifications.js'
 export const signedIn = ref(false)
 
 const accountContexts = new Map()
+
 const registrationFieldErrors = new Map([
   ['firstName', 'Skontroluj meno. Môže mať najviac 100 znakov.'],
   ['lastName', 'Skontroluj priezvisko. Môže mať najviac 100 znakov.'],
@@ -15,6 +16,7 @@ const registrationFieldErrors = new Map([
   ['email', 'Zadaj platný email, napríklad meno@example.sk.'],
   ['password', 'Použi heslo s dĺžkou 8 až 128 znakov.']
 ])
+
 let activeAccountId
 let sessionRequest
 
@@ -32,9 +34,11 @@ function activateAccount(user) {
   }
 
   Object.assign(state, context)
+
   const preferences = notificationPreferences(user.id)
   if (typeof preferences?.enabled === 'boolean') state.notifications = preferences.enabled
   if (typeof preferences?.onlyMentions === 'boolean') state.onlyMentions = preferences.onlyMentions
+
   state.profile = { id: user.id, firstName, lastName, email: user.email }
   state.users = {
     ...state.users,
@@ -45,6 +49,7 @@ function activateAccount(user) {
       color: 'lav'
     }
   }
+
   state.me = nick
   activeAccountId = user.id
   signedIn.value = true

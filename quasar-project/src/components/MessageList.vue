@@ -10,14 +10,14 @@
     </div>
 
     <!-- koniec histórie: staršie správy už nie sú -->
-    <p v-if="loadOlder && historyEnd" class="history-end">
+    <p v-if="fetchOlder && historyEnd" class="history-end">
       <q-icon name="history" size="16px" aria-hidden="true" />
       Toto je začiatok histórie, staršie správy už nie sú.
     </p>
 
     <div
-      v-for="(message, index) in visibleMessages"
-      :key="message.id ?? firstVisibleIndex + index"
+      v-for="(message, index) in messages"
+      :key="message.id ?? index"
       class="message"
       :class="{
         mine: message.from === state.me,
@@ -40,12 +40,11 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { nextTick, onMounted, ref, watch } from 'vue'
 import { state, mentionsUser } from '@/stores/chat.js'
 
 const props = defineProps({
   messages: { type: Array, required: true },
-  loadOlder: { type: Boolean, default: false },
   // Vráti, či sú ďalšie správy. Pri chybe vyhodí výnimku.
   fetchOlder: { type: Function, default: null }
 })
@@ -53,19 +52,8 @@ const props = defineProps({
 const box = ref(null)
 const loading = ref(false)
 const loadError = ref('')
-const pageSize = 20
-const firstVisibleIndex = ref(0)
-if (!props.fetchOlder && props.loadOlder && props.messages.length > pageSize) {
-  firstVisibleIndex.value = props.messages.length - pageSize
-}
-const visibleMessages = computed(() =>
-  props.messages.slice(firstVisibleIndex.value)
-)
-const olderOnServer = ref(true)
 // všetky správy sú už zobrazené = začiatok histórie
-const historyEnd = computed(() =>
-  props.fetchOlder ? !olderOnServer.value : firstVisibleIndex.value === 0
-)
+const historyEnd = ref(false)
 
 // správa je adresovaná mne, ak obsahuje @môjnick ako samostatné slovo
 // (@dan nezvýrazní správu pre @dano)
@@ -74,28 +62,28 @@ function mentionsMe(text) {
 }
 
 async function loadMore() {
-  if (!props.loadOlder || historyEnd.value || loading.value) return
-  const countBefore = visibleMessages.value.length
+  if (!props.fetchOlder || historyEnd.value || loading.value) return
+  const countBefore = props.messages.length
   loading.value = true
   loadError.value = ''
+
   try {
-    if (props.fetchOlder) olderOnServer.value = await props.fetchOlder()
-    else
-      firstVisibleIndex.value = Math.max(0, firstVisibleIndex.value - pageSize)
+    historyEnd.value = !(await props.fetchOlder())
   } catch {
     loadError.value = 'Staršie správy sa nepodarilo načítať.'
   } finally {
     loading.value = false
   }
+
   await nextTick()
-  if (visibleMessages.value.length > countBefore) checkTop()
+  if (props.messages.length > countBefore) checkTop()
 }
 
 // Pri hornom okraji načítaj ďalšiu stranu histórie.
 function checkTop() {
   if (
     box.value &&
-    props.loadOlder &&
+    props.fetchOlder &&
     !loading.value &&
     !loadError.value &&
     !historyEnd.value &&
@@ -116,16 +104,18 @@ onMounted(async () => {
 })
 
 watch(
-  () => [firstVisibleIndex.value, props.messages.length, props.messages.at(-1)],
-  ([, , last], [, previousLength, previousLast]) => {
+  () => [props.messages.length, props.messages.at(-1)],
+  ([, last], [previousLength, previousLast]) => {
     const element = box.value
     if (!element) return
+
     const nearBottom =
       element.scrollHeight - element.clientHeight - element.scrollTop < 80
     const newLast = last !== previousLast
     const follow =
       previousLength === 0 ||
       (newLast && (nearBottom || last?.from === state.me))
+
     const top = element.getBoundingClientRect().top
     const anchor = [...element.querySelectorAll('.message')].find(
       message => message.getBoundingClientRect().bottom > top

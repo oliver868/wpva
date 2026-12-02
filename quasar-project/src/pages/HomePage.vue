@@ -207,7 +207,6 @@ import {
   findChannel,
   findServerForChannel,
   lastMessage,
-  channelInvitation,
   hasChannelInvitation,
   visibleChannels,
   visibleServers
@@ -222,12 +221,14 @@ const serverGroups = computed(() => {
   const groups = []
   for (const server of visibleServers()) {
     const channels = []
+
     for (const name of server.channels) {
       const channel = findChannel(name)
       if (channel) {
         channels.push(channel)
       }
     }
+
     groups.push({
       ...server,
       name: server.name,
@@ -235,50 +236,62 @@ const serverGroups = computed(() => {
       hasInvitation: server.hasInvitation
     })
   }
+
   return groups
 })
+
 const invitations = computed(() =>
   visibleChannels().filter(channel => hasChannelInvitation(channel))
 )
+
 const notifications = computed(() => {
   const items = []
+
   for (const channel of invitations.value) {
     items.push({
       id: `invite-${channel.name}`,
       title: `Pozvánka do #${channel.name}`,
-      detail: `@${channelInvitation(channel).from} ťa pozýva do kanála.`,
+      detail: `@${channel.invitedBy} ťa pozýva do kanála.`,
       to: `/c/${channel.name}`,
       invitation: true,
       read: false,
       server: findServerForChannel(channel)
     })
   }
+
   for (const notification of state.notificationFeed) {
     items.push(notification)
   }
+
   return items
 })
+
 const unreadCount = computed(
   () => notifications.value.filter(item => !item.read).length
 )
+
 const onlineFriends = computed(
   () =>
     state.friends.filter(
       friend => state.users[friend.nick]?.status === 'online'
     ).length
 )
+
 const continueChannel = computed(() => {
   let channel = state.channels.find(
     item => item.name === 'general' && item.members.includes(state.me)
   )
+
   if (!channel) {
     channel = state.channels.find(
       item => !hasChannelInvitation(item) && item.members.includes(state.me)
     )
   }
+
   if (!channel) {
     return { name: '', server: null }
   }
+
   return {
     name: channel.name,
     server: findServerForChannel(channel)
@@ -295,8 +308,10 @@ function openNotification(item) {
   const destinationChannel = item.to.startsWith('/c/')
     ? state.channels.find(channel => `/c/${channel.name}` === item.to)
     : null
+
   const server =
     item.server || (destinationChannel && findServerForChannel(destinationChannel))
+
   if (server) state.activeServer = server.name
   if (!item.invitation) item.read = true
   router.push(item.to)

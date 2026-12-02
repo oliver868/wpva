@@ -5,11 +5,10 @@ import { channelRecipients, publish } from '#services/realtime'
 
 export default class RealtimeMiddleware {
   async handle(ctx: HttpContext, next: NextFn) {
-    if (ctx.request.method() !== 'POST') {
+    if (ctx.request.method() !== 'POST' || ctx.request.url().endsWith('/messages')) {
       return next()
     }
 
-    const isMessage = ctx.request.url().endsWith('/messages')
     let id = Number(ctx.params.id)
 
     if (!id && ctx.request.url().includes('/channels')) {
@@ -21,11 +20,7 @@ export default class RealtimeMiddleware {
       }
     }
 
-    let before: number[] = []
-
-    if (id && !isMessage) {
-      before = await channelRecipients(id)
-    }
+    const before = id ? await channelRecipients(id) : []
 
     await next()
 
@@ -34,44 +29,13 @@ export default class RealtimeMiddleware {
     }
 
     try {
-      if (isMessage) {
-        await db.transaction(async (trx) => {
-          // Zmena členstva počká, kým správu odošleme aktuálnym členom.
-          const channel = await trx.from('channels').where('id', id).forShare().first()
-
-          if (!channel) {
-            return
-          }
-
-          const members = await trx
-            .from('channel_memberships')
-            .join('users', 'users.id', 'channel_memberships.user_id')
-            .where('channel_id', id)
-            .where('is_banned', false)
-            // používateľ v stave offline nové správy nedostáva
-            .whereNot('users.status', 'offline')
-            .select('user_id')
-
-          await publish(
-            members.map((item) => Number(item.user_id)),
-            'messageCreated',
-            { channelId: id, message: ctx.response.getBody().data },
-            trx
-          )
-        })
-      } else {
-        if (ctx.request.url().includes('/channels') && !id) {
-          id = ctx.response.getBody()?.data?.id
-        }
-
-        let after: number[] = []
-
-        if (id) {
-          after = await channelRecipients(id)
-        }
-
-        await publish([...before, ...after, ctx.auth.getUserOrFail().id], 'channelsChanged', {})
+      if (ctx.request.url().includes('/channels') && !id) {
+        id = ctx.response.getBody()?.data?.id
       }
+
+      const after = id ? await channelRecipients(id) : []
+
+      publish([...before, ...after, ctx.auth.getUserOrFail().id], 'channelsChanged', {})
     } catch (error) {
       // Dáta už sú uložené; výpadok oznamovania nesmie zmeniť úspešný POST na chybu.
       ctx.logger.error({ err: error }, 'WebSocket notification failed')

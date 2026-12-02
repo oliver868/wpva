@@ -40,7 +40,7 @@
       <div class="ticket">
         <q-icon name="mail_outline" size="40px" aria-hidden="true" />
         <p
-          >@{{ channelInvitation(channel).from }} ťa pozýva do
+          >@{{ channel.invitedBy }} ťa pozýva do
           {{ channel.private ? 'súkromného' : 'verejného' }} kanála</p
         >
         <h2>#{{ channel.name }}</h2>
@@ -150,7 +150,6 @@
           :key="channel.id"
           :messages="channel.messages"
           :fetch-older="() => loadOlderMessages(channel)"
-          load-older
         />
 
         <aside v-if="showMembers" class="members">
@@ -252,7 +251,6 @@ import {
   loadOlderMessages,
   sendChannelMessage,
   runCommand,
-  channelInvitation,
   hasChannelInvitation,
   acceptChannelInvitation,
   declineChannelInvitation
@@ -280,6 +278,7 @@ const commandsDismissed = ref(false)
 const availableCommands = computed(() => {
   const isAdmin = channel.value?.admin === state.me
   const isPrivate = channel.value?.private
+
   const commands = [
     {
       name: '/join',
@@ -331,14 +330,17 @@ const availableCommands = computed(() => {
       available: isAdmin
     }
   ]
+
   return commands
 })
+
 const matchingCommands = computed(() => {
   const prefix = input.value.split(/\s/)[0]
   return availableCommands.value.filter(command =>
     command.name.startsWith(prefix)
   )
 })
+
 const showCommands = computed(
   () =>
     composerFocused.value &&
@@ -354,6 +356,7 @@ watch(
   },
   { flush: 'sync' }
 )
+
 watch(
   () => route.params.name,
   () => {
@@ -414,9 +417,11 @@ watch(input, text => {
 
 function completeCommand(command) {
   input.value = command.name
+
   if (command.arguments) {
     input.value += ' '
   }
+
   commandsDismissed.value = true
   if (composerInput.value) {
     composerInput.value.focus()
@@ -436,6 +441,7 @@ async function send(text) {
       if (result.message) $q.notify(result.message)
       input.value = text // nech sa nestratí napísaný text
     }
+
     return
   }
 
@@ -451,10 +457,12 @@ async function send(text) {
 async function executeCommand(text) {
   const id = channel.value?.id
   const result = await runCommand(text, channel.value)
+
   if (result.message) $q.notify(result.message)
   if (result.goTo) {
     router.push(result.goTo)
   }
+
   if (text.trim().split(/\s+/)[0] === '/list' && id === channel.value?.id) {
     showMembers.value = result.showMembers === true
   }
@@ -473,6 +481,7 @@ async function accept() {
 async function decline() {
   const result = await declineChannelInvitation(channel.value)
   if (result.message) $q.notify(result.message)
+
   if (result.success) {
     router.push('/home')
   }
